@@ -25,6 +25,25 @@
 .seg button{min-width:max-content}
 .entry .detail{overflow-wrap:anywhere}
 @media(max-width:350px){.paramcontrols button{min-width:30px;padding:4px 5px}.chart-actions{gap:4px}}
+
+.weighin-tip{background:var(--bg);border:1px solid var(--line);border-left:3px solid var(--accent);border-radius:9px;margin:16px 0;padding:11px 12px;font-size:13px;color:var(--muted);line-height:1.5}
+.weighin-tip b{color:var(--text);display:block;margin-bottom:3px;font-weight:700}
+.guide-header{align-items:flex-start}
+.guide-header h2{margin:0 0 3px}
+.guide-step{margin-top:17px}
+.guide-step .progress{margin:8px 0 18px}
+.guide-field label{display:block;font-size:22px;font-weight:750;letter-spacing:-.5px;color:var(--text);margin:6px 0 14px}
+.guide-field input{font-size:32px;font-weight:700;padding:17px 15px;margin-top:10px;min-height:66px}
+.guide-field input[type=text]{font-size:18px;font-weight:500}
+.guide-field input::placeholder{color:var(--muted);opacity:.65}
+.guide-actions{margin-top:19px}
+.guide-actions .iconbtn{min-width:70px}
+.guide-review{border-top:1px solid var(--line);margin:17px 0}
+.guide-review button{width:100%;display:flex;justify-content:space-between;align-items:center;text-align:left;gap:12px;border-bottom:1px solid var(--line);padding:12px 0}
+.guide-review button span:first-child{font-weight:650;min-width:0;overflow-wrap:anywhere}
+.guide-review button span:last-child{text-align:right;overflow-wrap:anywhere;max-width:55%}
+.guide-review button:hover{color:var(--accent)}
+
 </style></head><body><main><header><div><div class="brand">form<i>.</i></div><div class="sub">BODY COMPOSITION JOURNAL</div></div><button class="iconbtn" id="phasesBtn">Phases ▾</button></header><div id="app"></div></main><nav class="bottom"><div class="bottominner"><button class="primary" id="logBtn">＋ Log check-in</button><button class="iconbtn" id="settingsBtn" aria-label="Settings">•••</button></div></nav><dialog id="modal"><div id="modalBody"></div></dialog><input id="importFile" type="file" accept="application/json,.json" hidden><script>
 'use strict';
 const KEY='form-bulk-cut-v1';const $=id=>document.getElementById(id);const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));const DEFAULT_PARAMETERS=[
@@ -61,6 +80,7 @@ function migrate(s){
   if(calories)Object.assign(calories,{name:'Calories',active:true});
   else s.parameters.push(structuredClone(calorieDefault));
   if(typeof s.cardioEnabled!=='boolean')s.cardioEnabled=true;
+  if(!['guided','all'].includes(s.checkInMode))s.checkInMode='guided';
   return s;
 }
 state=migrate(state);
@@ -136,24 +156,111 @@ function render(){
   $('parametersBtn').onclick=()=>parameters(close);
 }
 
-function num(id){const v=$(id).value.trim();return v===''?undefined:Number(v)}function field(m,val){
-  const title=m.id==='calories'&&m.name==='Calories'?(m.unit==='kJ'?'Average daily energy':'Average daily calories'):m.name;
-  return `<label>${esc(title)}${m.unit?' ('+esc(m.unit)+')':''}<input id="field-${esc(m.id)}" type="number" inputmode="decimal" min="${m.id==='weight'?0.1:0}" step="any" value="${esc(val??'')}" placeholder="—"></label>`;
+function num(id){const v=$(id).value.trim();return v===''?undefined:Number(v)}function fieldTitle(m){
+  return m.id==='calories'&&m.name==='Calories'?(m.unit==='kJ'?'Average daily energy':'Average daily calories'):m.name;
 }
+function field(m,val,guided=false){
+  const title=fieldTitle(m);
+  return `<label>${esc(title)}${m.unit?' ('+esc(m.unit)+')':''}<input id="field-${esc(m.id)}" type="number" inputmode="decimal" min="${m.id==='weight'?0.1:0}" step="any" ${guided?'enterkeyhint="next"':''} value="${esc(val??'')}" placeholder="—"></label>`;
+}
+const weighInTip=()=>'<aside class="weighin-tip">For more consistent results, try to weigh in at the same time each week.</aside>';
 function editEntry(w){
-  const p=phase(),e=p.entries[w]||{},ms=activeParameters();
-  modal(`<h2>Week ${w}</h2><div class="muted">${dateAt(p,w)} · ${esc(p.name)}</div><form id="entryForm"><label>Week<select id="weekSelect">${Array.from({length:p.length+1},(_,i)=>`<option value="${i}" ${w===i?'selected':''}>Week ${i}${p.entries[i]?' · logged':''}</option>`).join('')}</select></label><div class="formgrid">${ms.map(m=>field(m,e[m.id])).join('')}</div>${state.cardioEnabled?`<label>Cardio (minutes/week or activity)<input id="cardio" value="${esc(e.cardio)}" placeholder="e.g. 60 min walking"></label>`: ''}<label class="checklabel"><input type="checkbox" id="placeholder" ${e.placeholder?'checked':''}> Provisional check-in</label><div class="actions"><button type="button" class="iconbtn" id="cancel">Cancel</button><button class="primary" type="submit">Save check-in</button></div>${p.entries[w]?'<button type="button" class="danger" id="removeEntry">Delete check-in</button>':''}</form>`);
+  const p=phase(),existing=Object.hasOwn(p.entries,w);
+  const session={p,w,existing,draft:{...(p.entries[w]||{})},metrics:activeParameters(),cardio:state.cardioEnabled,step:0};
+  session.steps=[...session.metrics.map(m=>({kind:'number',metric:m})),...(session.cardio?[{kind:'cardio'}]:[])];
+  if(existing||state.checkInMode==='all')allEntryFields(session);else guideEntry(session);
+}
+function switchEntryMode(session,mode){
+  // Remember the chosen workflow for new check-ins, without saving the draft.
+  if(!session.existing){state.checkInMode=mode;save()}
+  if(mode==='guided')guideEntry(session);else allEntryFields(session);
+}
+function captureMeasurement(session,m){
+  const input=$('field-'+m.id);
+  const value=num('field-'+m.id);
+  if((input.validity&&!input.validity.valid)||(value!==undefined&&(!valid(value)||value<(m.id==='weight'?0.1:0)))){
+    if(input.reportValidity)input.reportValidity();else alert('Enter a valid '+m.name.toLowerCase()+' measurement.');
+    return false;
+  }
+  if(value===undefined)delete session.draft[m.id];else session.draft[m.id]=value;
+  return true;
+}
+function captureAll(session){
+  // Validate every input before modifying the draft when switching screens.
+  for(const m of session.metrics){
+    const input=$('field-'+m.id),value=num('field-'+m.id);
+    if((input.validity&&!input.validity.valid)||(value!==undefined&&(!valid(value)||value<(m.id==='weight'?0.1:0)))){
+      if(input.reportValidity)input.reportValidity();else alert('Enter a valid '+m.name.toLowerCase()+' measurement.');
+      return false;
+    }
+  }
+  for(const m of session.metrics)captureMeasurement(session,m);
+  if(session.cardio)session.draft.cardio=$('cardio').value.trim();
+  session.draft.placeholder=$('placeholder').checked;
+  return true;
+}
+function finishEntry(session){
+  const entry={...session.draft,placeholder:!!session.draft.placeholder};
+  if(!state.parameters.some(m=>valid(entry[m.id]))&&!entry.cardio){
+    alert('Enter at least one measurement or activity before saving.');
+    return;
+  }
+  session.p.entries[session.w]=entry;save();close();render();
+}
+function allEntryFields(session){
+  const {p,w,metrics:ms,draft:e}=session;
+  modal(`<div class="row guide-header"><div><h2>Week ${w}</h2><div class="muted">${dateAt(p,w)} · ${esc(p.name)}</div></div><button class="smallbtn" id="useGuide" type="button">Guided check-in</button></div>
+    <form id="entryForm"><label>Week<select id="weekSelect">${Array.from({length:p.length+1},(_,i)=>`<option value="${i}" ${w===i?'selected':''}>Week ${i}${p.entries[i]?' · logged':''}</option>`).join('')}</select></label>
+    ${weighInTip()}<div class="formgrid">${ms.map(m=>field(m,e[m.id])).join('')}</div>${session.cardio?`<label>Cardio (minutes/week or activity)<input id="cardio" value="${esc(e.cardio)}" placeholder="e.g. 60 min walking"></label>`:''}
+    <label class="checklabel"><input type="checkbox" id="placeholder" ${e.placeholder?'checked':''}> Provisional check-in</label><div class="actions"><button type="button" class="iconbtn" id="cancel">Cancel</button><button class="primary" type="submit">Save check-in</button></div>${session.existing?'<button type="button" class="danger" id="removeEntry">Delete check-in</button>':''}</form>`);
   $('weekSelect').onchange=()=>editEntry(+$('weekSelect').value);
   $('cancel').onclick=close;
-  $('entryForm').onsubmit=ev=>{
-    ev.preventDefault();
-    const entry={...e,cardio:state.cardioEnabled?$('cardio').value.trim():e.cardio,placeholder:$('placeholder').checked};
-    for(const m of ms){const value=num('field-'+m.id);if(value===undefined)delete entry[m.id];else entry[m.id]=value}
-    if(!state.parameters.some(m=>valid(entry[m.id]))&&!entry.cardio){alert('Enter at least one measurement or activity.');return}
-    p.entries[w]=entry;save();close();render();
-  };
+  $('useGuide').onclick=()=>{if(captureAll(session)){session.step=0;switchEntryMode(session,'guided')}};
+  $('entryForm').onsubmit=ev=>{ev.preventDefault();if(captureAll(session))finishEntry(session)};
   if($('removeEntry'))$('removeEntry').onclick=()=>{if(confirm('Delete this check-in?')){delete p.entries[w];save();close();render()}};
 }
+function guideHeader(session){
+  return `<div class="row guide-header"><div><h2>Week ${session.w} check-in</h2><div class="muted">${dateAt(session.p,session.w)} · ${esc(session.p.name)}</div></div><button type="button" class="smallbtn" id="cancel">Cancel</button></div>`;
+}
+function guideEntry(session){
+  const total=session.steps.length;
+  session.step=Math.min(total,Math.max(0,session.step));
+  if(session.step===total){reviewEntry(session);return}
+  const step=session.steps[session.step],m=step.metric;
+  const isWeight=m?.id==='weight';
+  modal(`${guideHeader(session)}<div class="guide-step"><div class="row"><small>Step ${session.step+1} of ${total}</small><button type="button" class="smallbtn" id="useAll">All fields</button></div><div class="progress" role="progressbar" aria-label="Check-in progress" aria-valuemin="0" aria-valuemax="${total}" aria-valuenow="${session.step+1}"><span style="width:${(session.step+1)/total*100}%"></span></div></div>
+    <form id="guideForm"><div class="guide-field">${step.kind==='number'?field(m,session.draft[m.id],true):`<label>Cardio / activity<input id="cardio" type="text" value="${esc(session.draft.cardio)}" placeholder="e.g. 60 min walking" enterkeyhint="next"></label>`}</div>
+    ${isWeight?weighInTip():''}
+    <div class="actions guide-actions">${session.step>0||session.reviewEdit?'<button class="iconbtn" id="backStep" type="button">Back</button>':''}<button class="iconbtn" id="skipStep" type="button">Skip</button><button class="primary" type="submit" id="nextStep">${session.reviewEdit?'Done':session.step===total-1?'Review':'Next'}</button></div></form>`);
+  const capture=()=>{
+    if(step.kind==='number')return captureMeasurement(session,m);
+    session.draft.cardio=$('cardio').value.trim();return true;
+  };
+  const advance=()=>{
+    session.step=session.reviewEdit?total:session.step+1;
+    session.reviewEdit=false;guideEntry(session);
+  };
+  $('cancel').onclick=close;
+  $('useAll').onclick=()=>{if(capture()){session.reviewEdit=false;switchEntryMode(session,'all')}};
+  if($('backStep'))$('backStep').onclick=()=>{if(session.reviewEdit){session.reviewEdit=false;session.step=total;guideEntry(session)}else if(capture()){session.step--;guideEntry(session)}};
+  // Skip leaves any previously entered draft value unchanged and advances.
+  $('skipStep').onclick=advance;
+  $('guideForm').onsubmit=ev=>{ev.preventDefault();if(capture())advance()};
+}
+function reviewEntry(session){
+  const {steps,draft}=session;
+  modal(`${guideHeader(session)}<div class="row" style="margin-top:18px"><h3>Review your check-in</h3><button type="button" class="smallbtn" id="useAll">All fields</button></div>
+    <div class="guide-review">${steps.map((step,i)=>{const m=step.metric,logged=step.kind==='number'?valid(draft[m.id]):!!draft.cardio;return `<button type="button" data-review-step="${i}" aria-label="Edit ${esc(m?.name||'Cardio')}"><span>${esc(m?fieldTitle(m):'Cardio / activity')}</span><span class="${logged?'':'muted'}">${logged?step.kind==='number'?measurement(draft[m.id],m):esc(draft.cardio):'Skipped'}</span></button>`}).join('')}</div>
+    <form id="reviewForm"><label class="checklabel"><input type="checkbox" id="placeholder" ${draft.placeholder?'checked':''}> Provisional check-in</label><div class="actions"><button type="button" class="iconbtn" id="backStep">Back</button><button class="primary" type="submit">Save check-in</button></div></form>`);
+  const capture=()=>{session.draft.placeholder=$('placeholder').checked};
+  $('cancel').onclick=close;
+  $('useAll').onclick=()=>{capture();switchEntryMode(session,'all')};
+  $('backStep').onclick=()=>{capture();session.step=steps.length-1;guideEntry(session)};
+  document.querySelectorAll('[data-review-step]').forEach(b=>b.onclick=()=>{capture();session.step=+b.dataset.reviewStep;session.reviewEdit=true;guideEntry(session)});
+  $('reviewForm').onsubmit=ev=>{ev.preventDefault();capture();finishEntry(session)};
+}
+
+
 function parameters(back=close){
   const visible=activeParameters(),archived=state.parameters.filter(m=>!m.active);
   const label=m=>`<div class="parameterinfo"><b>${esc(m.name)}</b><small>${esc(m.unit||'No unit')}${['weight','calories'].includes(m.id)?' · Core metric':''}</small></div>`;
@@ -220,6 +327,7 @@ function reminder(){const p=phase();modal(`<h2>Weekly reminder</h2><p class="mut
 
 function validateParameters(s){
   if(s.cardioEnabled!==undefined&&typeof s.cardioEnabled!=='boolean')return false;
+  if(s.checkInMode!==undefined&&!['guided','all'].includes(s.checkInMode))return false;
   if(s.parameters===undefined)return true;
   const ms=s.parameters;
   return Array.isArray(ms)&&ms.length>=1&&ms.length<=100&&ms[0]?.id==='weight'&&ms[0].name==='Weight'&&['kg','lb'].includes(ms[0].unit)&&ms[0].active===true
